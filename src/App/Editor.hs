@@ -72,7 +72,6 @@ data FileWorked = FileWorked
 makeFields ''FileWorked
 
 data ParseError = EmptyFileError | ParserError Text
-  deriving (Typeable)
 
 instance Exception ParseError
 
