@@ -7,6 +7,10 @@
       haskellPackages = pkgs.haskellPackages.override {
         overrides = hfinal: hprev: {
           haskell-to-elm = hlib.doJailbreak (hlib.unmarkBroken hprev.haskell-to-elm);
+          # Test suite pulls mysql-simple, which depends on the broken pcre-light
+          esqueleto = hlib.dontCheck hprev.esqueleto;
+          # Marked broken in nixpkgs, builds fine without its test suite
+          postgresql-simple-interval = hlib.dontCheck (hlib.unmarkBroken hprev.postgresql-simple-interval);
         };
       };
 
@@ -25,7 +29,7 @@
         buildPhase =
           (pkgs.elmPackages.fetchElmDeps {
             elmPackages = import ./frontend/elm-srcs.nix;
-            elmVersion = "0.19.1";
+            elmVersion = "0.19.2";
             registryDat = ./frontend/registry.dat;
           })
           + ''
