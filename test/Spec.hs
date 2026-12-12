@@ -3,6 +3,7 @@
 -- | The test suite
 module Main where
 
+import App.AuthCache (AuthCache, cachedCheck, newAuthCache)
 import Control.Monad (ap)
 import Control.Monad.Logger (runNoLoggingT)
 import Database.Persist.Sql
@@ -840,6 +841,39 @@ testUserApi runDB =
       it "userList"
         $ property (prop_userList runDB)
 
+-- | Run 'cachedCheck' with a check returning the given result and tell if the
+-- check was actually run
+checkRuns :: AuthCache -> Login -> Password -> Bool -> IO Bool
+checkRuns cache login password result = do
+  ran <- newIORef False
+  void $ runRIO cache $ cachedCheck login password (writeIORef ran True >> pure result)
+  readIORef ran
+
+-- | Test the auth cache
+testAuthCache :: Spec
+testAuthCache =
+  describe "Test the auth cache" $ do
+    it "skips the check for credentials already validated" $ do
+      cache <- newAuthCache 60
+      void $ checkRuns cache user1 password1 True
+      checkRuns cache user1 password1 True `shouldReturn` False
+    it "runs the check for another password" $ do
+      cache <- newAuthCache 60
+      void $ checkRuns cache user1 password1 True
+      checkRuns cache user1 password2 False `shouldReturn` True
+    it "runs the check for another login" $ do
+      cache <- newAuthCache 60
+      void $ checkRuns cache user1 password1 True
+      checkRuns cache user2 password1 False `shouldReturn` True
+    it "does not cache failures" $ do
+      cache <- newAuthCache 60
+      void $ checkRuns cache user1 password1 False
+      checkRuns cache user1 password1 False `shouldReturn` True
+    it "runs the check once the entry expired" $ do
+      cache <- newAuthCache 0
+      void $ checkRuns cache user1 password1 True
+      checkRuns cache user1 password1 True `shouldReturn` True
+
 -- | Main function
 main :: IO ()
 main = runNoLoggingT . withSqliteConn ":memory:" $ \conn -> liftIO $ do
@@ -851,3 +885,4 @@ main = runNoLoggingT . withSqliteConn ":memory:" $ \conn -> liftIO $ do
     testProjApi runDB
     testHdApi runDB
     testUserApi runDB
+    testAuthCache

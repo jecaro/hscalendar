@@ -1,7 +1,8 @@
 module Main where
 
 import App.Api (HSBasicAuth, HSCalendarApi, RenameArgs (..))
-import App.App (App, HasConfig, HasConnPool, initAppAndRun, runDB)
+import App.App (App, HasConfig (..), HasConnPool (..), initAppAndRun, runDB)
+import App.AuthCache (AuthCache, HasAuthCache (..), cachedCheck, newAuthCache)
 import App.DayDesc (DayDesc (..), toDay)
 import App.MonthDesc (MonthDesc (..), toMonth)
 import App.WeekDesc (WeekDesc (..), toWeek)
@@ -98,6 +99,27 @@ import Servant.Server
 import qualified Servant.Server as Server (Handler (..))
 import Servant.Server.StaticFiles (serveDirectoryWebApp)
 
+-- | The common app plus the cache of validated credentials
+data ServerApp = ServerApp
+  { saApp :: !App,
+    saAuthCache :: !AuthCache
+  }
+
+appL :: Lens' ServerApp App
+appL = lens saApp (\x y -> x {saApp = y})
+
+instance HasLogFunc ServerApp where
+  logFuncL = appL . logFuncL
+
+instance HasConnPool ServerApp where
+  connPoolL = appL . connPoolL
+
+instance HasConfig ServerApp where
+  configL = appL . configL
+
+instance HasAuthCache ServerApp where
+  authCacheL = lens saAuthCache (\x y -> x {saAuthCache = y})
+
 data HTML
 
 newtype RawHtml = RawHtml {unRaw :: Lazy.ByteString}
@@ -122,7 +144,7 @@ type ProtectedApi =
 protectedApi :: Proxy ProtectedApi
 protectedApi = Proxy
 
-protectedRioServer :: ServerT ProtectedApi (RIO App)
+protectedRioServer :: ServerT ProtectedApi (RIO ServerApp)
 protectedRioServer _ =
   rioServer
     :<|> serveRoot
@@ -132,10 +154,10 @@ protectedRioServer _ =
     :<|> serveRoot
     :<|> serveDirectoryWebApp "frontend"
 
-serveRoot :: RIO App RawHtml
+serveRoot :: RIO ServerApp RawHtml
 serveRoot = fmap RawHtml (liftIO $ Lazy.readFile "frontend/index.html")
 
-rioServer :: ServerT HSCalendarApi (RIO App)
+rioServer :: ServerT HSCalendarApi (RIO ServerApp)
 rioServer =
   hMigrateAll
     :<|> hProjList
@@ -149,13 +171,13 @@ rioServer =
     :<|> hHdSetWork
     :<|> hHdRm
 
-authCheckInRIO :: (HasConnPool env) => BasicAuthData -> RIO env (BasicAuthResult Login)
+authCheckInRIO :: BasicAuthData -> RIO ServerApp (BasicAuthResult Login)
 authCheckInRIO (BasicAuthData authName authPass) = do
   let mbLogin = mkLogin $ decodeUtf8With lenientDecode authName
       mbPassword = mkPassword $ decodeUtf8With lenientDecode authPass
   case (mbLogin, mbPassword) of
     (Just login, Just password) -> do
-      eiAuthenticated <- try $ runDB $ userCheck login password
+      eiAuthenticated <- try $ cachedCheck login password (runDB $ userCheck login password)
       case eiAuthenticated of
         Left (UserNotFound _) -> pure NoSuchUser
         Right authenticated ->
@@ -164,10 +186,10 @@ authCheckInRIO (BasicAuthData authName authPass) = do
             else pure BadPassword
     _ -> pure Unauthorized
 
-authCheck :: App -> BasicAuthCheck Login
+authCheck :: ServerApp -> BasicAuthCheck Login
 authCheck app = BasicAuthCheck (runRIO app . authCheckInRIO)
 
-mainServer :: App -> Server ProtectedApi
+mainServer :: ServerApp -> Server ProtectedApi
 mainServer app =
   hoistServerWithContext
     protectedApi
@@ -176,10 +198,10 @@ mainServer app =
     protectedRioServer
 
 -- | https://www.parsonsmatt.org/2017/06/21/exceptional_servant_handling.html
-nt :: App -> RIO App a -> Server.Handler a
+nt :: ServerApp -> RIO ServerApp a -> Server.Handler a
 nt app actions = Server.Handler . ExceptT . try $ runRIO app actions
 
-server :: App -> Application
+server :: ServerApp -> Application
 server app = serveWithContext protectedApi context (mainServer app)
   where
     context = authCheck app :. EmptyContext
@@ -298,10 +320,13 @@ main :: IO ()
 main = do
   (Options verbose port) <- execParser optionsInfo
   initAppAndRun False LevelInfo $ do
-    app <- ask
-    logger <-
-      if verbose
-        then pure logStdoutDev
-        else liftIO $ mkRequestLogger def {outputFormat = Apache FromHeader}
-    logInfo $ "Start server on port: " <> display port
-    liftIO . run port $ logger (server app)
+    -- Validated credentials are cached for 5 minutes
+    cache <- newAuthCache (5 * 60)
+    mapRIO (`ServerApp` cache) $ do
+      app <- ask
+      logger <-
+        if verbose
+          then pure logStdoutDev
+          else liftIO $ mkRequestLogger def {outputFormat = Apache FromHeader}
+      logInfo $ "Start server on port: " <> display port
+      liftIO . run port $ logger (server app)
