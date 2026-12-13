@@ -1,5 +1,5 @@
--- | Application global read only state. This is used by the server and the
--- command line tool
+-- | Application global read only state shared by the executables. Each one
+-- can extend it with its own environment
 module App.App
   ( App (..),
     HasConnPool (..),
@@ -25,7 +25,6 @@ import Database.Persist.Sql (ConnectionPool, SqlPersistM, runSqlPersistMPool)
 import Database.Persist.Sqlite (withSqlitePool)
 import RIO
 import RIO.Orphans ()
-import RIO.Process (HasProcessContext (..), ProcessContext, mkDefaultProcessContext)
 import RIO.Text as Text (pack)
 
 -- | The app data
@@ -35,9 +34,7 @@ data App = App
     -- | The connexion pool
     appConnPool :: !ConnectionPool,
     -- | The configuration file
-    appConfig :: !Config,
-    -- | Context to start processes
-    appProcessContext :: !ProcessContext
+    appConfig :: !Config
   }
 
 -- | Constraint for functions doing sql requests
@@ -56,10 +53,6 @@ class HasConfig env where
 
 instance HasConfig App where
   configL = lens appConfig (\x y -> x {appConfig = y})
-
--- | Constraint for functions needing to start a process
-instance HasProcessContext App where
-  processContextL = lens appProcessContext (\x y -> x {appProcessContext = y})
 
 -- | Print an exception
 logException :: (MonadIO m, MonadReader env m, HasLogFunc env, Show a) => a -> m ()
@@ -81,14 +74,12 @@ initAppAndRun verbose level actions = do
         Right config ->
           -- Create the sql pool with RIO to handle log
           runRIO lf $ withPool $ \pool -> do
-            pc <- mkDefaultProcessContext
             -- Initialize the application
             let app =
                   App
                     { appLogFunc = lf,
                       appConnPool = pool,
-                      appConfig = config,
-                      appProcessContext = pc
+                      appConfig = config
                     }
 
             -- Run the app, handle exceptions
